@@ -9,10 +9,21 @@ Runs a small local web interface so you can see every logo on both a light
 and a dark background before pushing anything back into Emby, and drop in
 your own replacement artwork.
 
+Optionally does the same for Dispatcharr, which holds one logo per channel
+and sits upstream of Emby. Either server alone is a complete setup: configure
+Emby only, Dispatcharr only, or both. One vault holds the artwork either way,
+and each server is pushed to separately.
+
 Stdlib only. Python 3.8+.
 
     export EMBY_URL="http://192.168.1.10:8096"
     export EMBY_API_KEY="your_key_here"
+    ./emby_logo_vault.py
+
+Or Dispatcharr on its own:
+
+    export DISPATCHARR_URL="http://192.168.1.10:9191"
+    export DISPATCHARR_API_KEY="your_key_here"
     ./emby_logo_vault.py
 
 Then open http://localhost:8077
@@ -20,7 +31,7 @@ Then open http://localhost:8077
 Command line, no browser:
     ./emby_logo_vault.py backup
     ./emby_logo_vault.py status
-    ./emby_logo_vault.py restore [--preview] [--force]
+    ./emby_logo_vault.py restore [--target emby|dispatcharr|both] [--preview] [--force]
 """
 
 import argparse
@@ -101,6 +112,10 @@ LOCK = threading.Lock()
 # Emby API
 # ----------------------------------------------------------------------
 
+def emby_enabled():
+    return bool(STATE["base"] and STATE["key"])
+
+
 def api_call(path, method="GET", params=None, body=None, content_type=None,
              timeout=60):
     params = dict(params or {})
@@ -130,6 +145,8 @@ def api_json(path, params=None):
 
 
 def fetch_channels():
+    if not emby_enabled():
+        return []
     data = api_json("/LiveTv/Channels", {
         "Limit": 10000,
         "Fields": "ImageTags,ChannelNumber,Tags",
@@ -189,6 +206,17 @@ def upload_image(item_id, image_type, data, content_type):
 
 def dis_enabled():
     return bool(STATE["dis_base"] and (STATE["dis_key"] or STATE["dis_user"]))
+
+
+def active_slots():
+    """The slots this run actually has a server for.
+
+    Either server can be left out. With only Dispatcharr configured the vault
+    keeps its one logo per channel and the three Emby slots are not shown;
+    with only Emby, nothing changes from before Dispatcharr existed.
+    """
+    return ((IMAGE_TYPES if emby_enabled() else [])
+            + ([DISPATCHARR] if dis_enabled() else []))
 
 
 def dis_login():
@@ -530,12 +558,17 @@ def build_state(deep=False):
     Compares tags rather than bytes wherever either side offers one, which is
     what keeps this quick on a guide with a few thousand channels.
     """
-    channels = fetch_channels()
-    if deep:
-        deep_probe(channels)
+    # Either server is optional, and a reachability problem on one must not
+    # take the other's side of the page down with it.
+    channels, emby_error = [], None
+    if emby_enabled():
+        try:
+            channels = fetch_channels()
+            if deep:
+                deep_probe(channels)
+        except RuntimeError as e:
+            emby_error = str(e)
 
-    # Dispatcharr is optional. A reachability problem there must not take the
-    # Emby side of the page down with it.
     dis_by_key, dis_error = {}, None
     if dis_enabled():
         try:
@@ -633,13 +666,15 @@ def build_state(deep=False):
         "groups": groups,
         "rules": rules,
         "excluded_count": sum(1 for r in rows if r["excluded"]),
-        "types": VAULT_SLOTS if dis_enabled() else IMAGE_TYPES,
+        "types": active_slots(),
         "emby_types": IMAGE_TYPES,
         "dis_type": DISPATCHARR,
         "labels": TYPE_LABEL,
         "notes": TYPE_NOTE,
         "manifest": {"created": m.get("created"), "updated": m.get("updated")},
+        "emby": emby_enabled(),
         "emby_url": STATE["base"],
+        "emby_error": emby_error,
         "dispatcharr": dis_enabled(),
         "dispatcharr_url": STATE["dis_base"],
         "dispatcharr_error": dis_error,
@@ -783,9 +818,10 @@ def do_copy_slot(keys, source="Primary", targets=None, overwrite=False):
     holding that slot has. Writes into the vault only, so nothing reaches Emby
     or Dispatcharr until you push.
     """
-    slots = VAULT_SLOTS if dis_enabled() else IMAGE_TYPES
+    slots = active_slots()
     if source not in slots:
-        source = "Primary"
+        # With only Dispatcharr configured there is no Primary to copy from.
+        source = slots[0] if slots else "Primary"
     targets = targets or [t for t in slots if t != source]
     channels = fetch_channels()
     deep_probe(channels)
@@ -894,6 +930,10 @@ def do_assign_from_library(key, image_type, sha, name=None, cid=None, number=Non
 
 def do_restore(targets, force=False):
     """Push the vault back into Emby. Emby slots only; Dispatcharr is separate."""
+    if not emby_enabled():
+        raise RuntimeError(
+            "Emby is not configured. Set EMBY_URL and EMBY_API_KEY, or pass "
+            "--url and --key.")
     targets = [(k, t) for k, t in targets if t in IMAGE_TYPES]
     channels = fetch_channels()
     by_key = {norm(c.get("Name")): c for c in channels}
@@ -970,7 +1010,11 @@ def do_push_dispatcharr(keys, force=False):
             data = vault_read_image(rec)
             if data is None:
                 msg = "vault file missing"
-            elif not force and (ch.get("_logo") or {}).get("url") == rec.get("tag"):
+            elif (not force and (ch.get("_logo") or {}).get("url")
+                  and rec.get("tag")
+                  and (ch["_logo"] or {}).get("url") == rec.get("tag")):
+                # Both sides must actually carry a URL. A channel with no logo
+                # at all matches nothing, so it is pushed rather than skipped.
                 ok, msg = True, "already matching, skipped"
             else:
                 logo_id, err = dis_upload_logo(
@@ -1239,12 +1283,14 @@ input[type=search]{background:var(--surround);border:1px solid var(--edge);
 #grid{padding:8px 20px 120px}
 /* Column count follows the slots the server reports, so the Dispatcharr
    column appears only when Dispatcharr is configured. */
-.head{display:grid;grid-template-columns:220px repeat(var(--cols,3),1fr);gap:14px;
+.head{display:grid;grid-template-columns:220px repeat(var(--cols,3),var(--colw,1fr));
+  gap:14px;
   padding:14px 0 8px;position:sticky;top:57px;background:var(--surround);z-index:10}
 .head div{font-size:13px;font-weight:500}
 .head span{display:block;font-size:11.5px;color:var(--ink-dim);font-weight:400}
 
-.row{display:grid;grid-template-columns:220px repeat(var(--cols,3),1fr);gap:14px;
+.row{display:grid;grid-template-columns:220px repeat(var(--cols,3),var(--colw,1fr));
+  gap:14px;
   padding:10px 0;border-top:1px solid #565a60;align-items:start}
 .chan{padding-top:4px;min-width:0}
 .num{font-size:12px;color:var(--ink-dim)}
@@ -1367,8 +1413,8 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--panel);
   <input type="search" id="q" placeholder="Filter channels" aria-label="Filter channels">
   <div class="spacer"></div>
   <button class="btn" id="groups">Groups</button>
-  <button class="btn" id="fill">Fill blanks from Primary</button>
-  <button class="btn" id="deep">Deep scan</button>
+  <button class="btn" id="fill" hidden>Fill blanks from Primary</button>
+  <button class="btn" id="deep" hidden>Deep scan</button>
   <button class="btn" id="backupAll">Back up everything</button>
   <div class="meta" id="mstamp"></div>
 </header>
@@ -1381,10 +1427,10 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--panel);
   <span class="scope" id="scope"></span>
 </div>
 
-<div id="grid"><div class="empty">Loading channels from Emby...</div></div>
+<div id="grid"><div class="empty">Loading channels...</div></div>
 
 <footer>
-  <button class="btn go" id="push" disabled>Push selected to Emby</button>
+  <button class="btn go" id="push" disabled hidden>Push selected to Emby</button>
   <button class="btn go" id="pushdis" disabled hidden>Push selected to Dispatcharr</button>
   <button class="btn" id="save" disabled>Save selected to vault</button>
   <button class="btn" id="clear" disabled>Clear selection</button>
@@ -1443,16 +1489,28 @@ async function load(){
     DATA=await jget("/api/state"+(DEEP?"?deep=1":""));
     TYPES=DATA.types; EMBY_TYPES=DATA.emby_types; DIS_TYPE=DATA.dis_type;
     document.documentElement.style.setProperty("--cols",TYPES.length);
+    // One slot on a wide screen would otherwise stretch a 60px logo across it.
+    document.documentElement.style.setProperty("--colw",
+      TYPES.length===1?"minmax(0,520px)":"minmax(0,1fr)");
+    // Each destination's button appears only when that server is configured,
+    // so a Dispatcharr-only run has no dead Emby controls.
+    document.getElementById("push").hidden=!DATA.emby;
     document.getElementById("pushdis").hidden=!DATA.dispatcharr;
+    document.getElementById("deep").hidden=!DATA.emby;
+    document.getElementById("fill").hidden=TYPES.length<2;
     document.getElementById("selslots").innerHTML=TYPES.map(t=>
-      '<button data-sel="'+t+'">All '+esc(DATA.labels[t].toLowerCase())+'</button>').join("");
+      // Dispatcharr is a product name, so it keeps its capital.
+      '<button data-sel="'+t+'">All '+
+      esc(t===DIS_TYPE?DATA.labels[t]:DATA.labels[t].toLowerCase())+
+      '</button>').join("");
     wireSelbar();
     render();
-    // Dispatcharr being unreachable must not take the Emby side down with it.
-    if(DATA.dispatcharr_error) say("Dispatcharr: "+DATA.dispatcharr_error);
+    // One server being unreachable must not take the other's side down with it.
+    if(DATA.emby_error) say("Emby: "+DATA.emby_error);
+    else if(DATA.dispatcharr_error) say("Dispatcharr: "+DATA.dispatcharr_error);
   }
   catch(e){ document.getElementById("grid").innerHTML=
-    '<div class="empty">Could not read from Emby.<br>'+e.message+'</div>'; }
+    '<div class="empty">Could not read the channel list.<br>'+e.message+'</div>'; }
 }
 
 function visible(ch){
@@ -1521,7 +1579,7 @@ function render(){
        ' aria-label="Select every slot for '+esc(ch.name)+'">'+
        '<div class="meta"><div class="num">'+esc(ch.number||"")+'</div>'+
        '<div class="nm">'+esc(ch.name)+'</div>'+
-       (ch.in_emby?"":'<div class="absent-note">not in Emby now</div>')+
+       (DATA.emby&&!ch.in_emby?'<div class="absent-note">not in Emby now</div>':'')+
        (ch.excluded?'<div class="exnote">excluded</div>':'')+'</div></div>';
     for(const t of TYPES){
       const s=ch.slots[t], id=cellId(ch.key,t);
@@ -1623,8 +1681,15 @@ function openCopyMenu(cell,key,srcType){
   if(!has){
     p.innerHTML='<div class="hint">This slot has no artwork to copy.</div>';
   }else{
+    const dests=TYPES.filter(t=>t!==srcType);
+    if(!dests.length){
+      p.innerHTML='<div class="hint">Only one slot is configured, so there is '+
+        'nowhere to copy this to.</div>';
+      cell.appendChild(p);
+      return;
+    }
     p.innerHTML='<div class="hint">Copy this artwork into</div>'+
-      TYPES.filter(t=>t!==srcType).map(t=>'<button data-t="'+t+'">'+DATA.labels[t]+'</button>').join("");
+      dests.map(t=>'<button data-t="'+t+'">'+DATA.labels[t]+'</button>').join("");
     p.addEventListener("click",async ev=>{
       const b=ev.target.closest("button[data-t]"); if(!b)return;
       closePop();
@@ -1650,7 +1715,8 @@ function openGroups(){
     '<header><h2>Groups to skip</h2><div class="sub">'+
     (gs.length? 'Ticked groups are left out of Back up everything, Fill blanks and the command line. '+
                 'Per cell buttons still work on them.'
-              : 'Emby is not reporting any groups for your channels, so use name patterns below.')+
+              : (DATA.emby ? 'Emby is not reporting any groups for your channels, so use name patterns below.'
+                           : 'Groups come from Emby, which is not configured, so use name patterns below.'))+
     '</div></header>'+
     (gs.length?'<div class="grouplist" id="glist">'+gs.map(g=>
       '<label class="grow"><input type="checkbox" data-g="'+esc(g.name)+'"'+(g.excluded?" checked":"")+'>'+
@@ -1865,8 +1931,9 @@ document.getElementById("deep").addEventListener("click",async()=>{
 });
 
 document.getElementById("backupAll").addEventListener("click",async()=>{
-  say("Reading every logo out of "+(DATA.dispatcharr?"Emby and Dispatcharr":"Emby")+
-      ". This takes a moment on a large guide...");
+  const where=[DATA.emby?"Emby":null,DATA.dispatcharr?"Dispatcharr":null]
+    .filter(Boolean).join(" and ");
+  say("Reading every logo out of "+where+". This takes a moment on a large guide...");
   try{const r=await jpost("/api/backup",{});say("Vault now holds "+r.saved+" images. "+r.failed+" could not be read.");load();}
   catch(e){say("Backup failed. "+e.message);}
 });
@@ -1902,10 +1969,11 @@ def configure(args):
     STATE["base"] = (args.url or os.environ.get("EMBY_URL") or "").rstrip("/")
     STATE["key"] = args.key or os.environ.get("EMBY_API_KEY")
     STATE["vault"] = args.vault
-    if not STATE["base"] or not STATE["key"]:
-        raise SystemExit("Set EMBY_URL and EMBY_API_KEY, or pass --url and --key.")
+    if STATE["base"] and not STATE["key"]:
+        raise SystemExit("EMBY_URL is set but EMBY_API_KEY is not.")
+    if STATE["key"] and not STATE["base"]:
+        raise SystemExit("EMBY_API_KEY is set but EMBY_URL is not.")
 
-    # Dispatcharr is optional. Without it the tool behaves exactly as before.
     STATE["dis_base"] = (getattr(args, "dispatcharr_url", None)
                          or os.environ.get("DISPATCHARR_URL") or "").rstrip("/")
     STATE["dis_key"] = (getattr(args, "dispatcharr_key", None)
@@ -1919,6 +1987,12 @@ def configure(args):
             "DISPATCHARR_URL is set but no credentials are. Set "
             "DISPATCHARR_API_KEY, or DISPATCHARR_USER and DISPATCHARR_PASS.")
 
+    # Either server on its own is a complete setup; neither is not.
+    if not emby_enabled() and not dis_enabled():
+        raise SystemExit(
+            "No server configured. Set EMBY_URL and EMBY_API_KEY for Emby, or "
+            "DISPATCHARR_URL with DISPATCHARR_API_KEY for Dispatcharr, or both.")
+
     os.makedirs(STATE["vault"], exist_ok=True)
 
 
@@ -1926,7 +2000,8 @@ def cmd_serve(args):
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     url = "http://{}:{}".format(
         "localhost" if args.host in ("0.0.0.0", "") else args.host, args.port)
-    print("Emby      {}".format(STATE["base"]))
+    if emby_enabled():
+        print("Emby      {}".format(STATE["base"]))
     if dis_enabled():
         print("Dispatch  {}".format(STATE["dis_base"]))
     print("Vault     {}".format(os.path.abspath(STATE["vault"])))
@@ -1948,14 +2023,22 @@ def cmd_backup(args):
 
 def cmd_fill(args):
     st = build_state()
-    others = [t for t in st["types"] if t != args.source]
+    slots = st["types"]
+    if len(slots) < 2:
+        raise SystemExit(
+            "Only one slot is configured ({}), so there is nothing to fill from "
+            "it. Configure both servers to copy artwork between slots."
+            .format(TYPE_LABEL[slots[0]] if slots else "none"))
+    source = args.source if args.source in slots else slots[0]
+    others = [t for t in slots if t != source]
     keys = [ch["key"] for ch in st["channels"] if not ch["excluded"]
             and (args.overwrite or any(not ch["slots"][t]["vault"] for t in others))]
-    r = do_copy_slot(keys, source=args.source, overwrite=args.overwrite)
+    r = do_copy_slot(keys, source=source, overwrite=args.overwrite)
     print("Copied {} slots, skipped {} already filled, {} channels had no {}."
-          .format(r["copied"], r["skipped"], r["no_source"], TYPE_LABEL[args.source]))
+          .format(r["copied"], r["skipped"], r["no_source"], TYPE_LABEL[source]))
     print("Nothing has been pushed anywhere yet. Review, then run one of:")
-    print("  restore --force                    push to Emby")
+    if emby_enabled():
+        print("  restore --target emby --force      push to Emby")
     if dis_enabled():
         print("  restore --target dispatcharr       push to Dispatcharr")
 
@@ -1963,7 +2046,10 @@ def cmd_fill(args):
 def cmd_groups(args):
     st = build_state()
     if not st["groups"]:
-        print("Emby reports no groups. Your M3U may not carry group titles.")
+        if not emby_enabled():
+            print("Groups come from Emby, which is not configured.")
+        else:
+            print("Emby reports no groups. Your M3U may not carry group titles.")
         print("Use name patterns in the web interface instead.")
         return
     print("{:<40} {:>7}  {}".format("Group", "Channels", "State"))
@@ -1995,6 +2081,8 @@ def cmd_include(args):
 def cmd_status(args):
     st = build_state()
     slots = st["types"]
+    if st.get("emby_error"):
+        print("Emby unreachable: {}".format(st["emby_error"]))
     if st.get("dispatcharr_error"):
         print("Dispatcharr unreachable: {}".format(st["dispatcharr_error"]))
     print("Vault updated: {}".format(st["manifest"]["updated"] or "never"))
@@ -2031,8 +2119,15 @@ def restore_targets(st, slots, force):
 
 def cmd_restore(args):
     """Push the vault out. Emby and Dispatcharr are separate destinations."""
-    to_emby = args.target in ("emby", "both")
-    to_dis = args.target in ("dispatcharr", "both")
+    # With both servers configured the default stays Emby, so existing timers
+    # behave as they always have. With only one, that one is the default.
+    target = args.target or ("emby" if emby_enabled() else "dispatcharr")
+    to_emby = target in ("emby", "both")
+    to_dis = target in ("dispatcharr", "both")
+    if to_emby and not emby_enabled():
+        raise SystemExit(
+            "Emby is not configured. Set EMBY_URL and EMBY_API_KEY, or pass "
+            "--url and --key.")
     if to_dis and not dis_enabled():
         raise SystemExit(
             "Dispatcharr is not configured. Set DISPATCHARR_URL and either "
@@ -2102,9 +2197,9 @@ def main():
                    help="Also replace slots that already hold artwork")
     sub.add_parser("status", help="Report drift, change nothing")
     r = sub.add_parser("restore", help="Push vault logos back to a server")
-    r.add_argument("--target", default="emby",
+    r.add_argument("--target", default=None,
                    choices=["emby", "dispatcharr", "both"],
-                   help="Where to push (default: emby)")
+                   help="Where to push (default: emby, or the only server configured)")
     r.add_argument("--preview", action="store_true")
     r.add_argument("--force", action="store_true")
 

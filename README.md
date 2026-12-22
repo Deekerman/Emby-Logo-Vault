@@ -16,6 +16,9 @@ One vault holds every logo you like. From there you push to Emby, or to
 Dispatcharr, or to both. The two are separate actions: nothing reaches either
 server as a side effect of the other.
 
+Both servers are optional, so long as you configure one. Run it against Emby
+alone, Dispatcharr alone, or both together.
+
 ## Emby's three logo slots
 
 | Slot | Used on | Notes |
@@ -30,7 +33,8 @@ switcher: you cannot judge a logo without seeing it on the background it will
 actually appear on.
 
 Dispatcharr holds one logo per channel, not three, so it appears as a single
-fourth column. It is optional: leave it unconfigured and nothing changes.
+fourth column. Leave it unconfigured and nothing changes; configure it on its
+own and that one column is the whole grid.
 
 ## Install
 
@@ -43,6 +47,12 @@ chmod +x emby_logo_vault.py
 There is nothing to install. The script imports only the standard library.
 
 ## Setup
+
+Configure Emby, Dispatcharr, or both. Either server on its own is a complete
+setup; the columns, the buttons and the command line all follow whichever you
+have configured.
+
+### Emby
 
 Get an API key from Emby: Dashboard > Advanced > API Keys > New API Key.
 
@@ -59,9 +69,7 @@ Open `http://your-host:8077`.
 First run: press **Deep scan**, confirm the logo columns populate, then
 **Back up everything**.
 
-### Dispatcharr, optional
-
-Add these and a Dispatcharr column appears next to the Emby ones:
+### Dispatcharr
 
 ```bash
 export DISPATCHARR_URL="http://192.168.1.10:9191"
@@ -72,8 +80,21 @@ The key comes from Dispatcharr's API keys, or use
 `DISPATCHARR_USER` and `DISPATCHARR_PASS` instead and it logs in for a token.
 Pushing needs an admin level account, since uploading a logo does.
 
-If Dispatcharr is unreachable the Emby side still works; the page says so in
-the footer rather than failing to load.
+### One server or two
+
+Set both and you get four columns: the three Emby slots and Dispatcharr.
+
+Set only Dispatcharr and you get one column, one push button, and a vault that
+holds one logo per channel. There is no Deep scan and no Fill blanks, because
+both are about Emby's three slots. `restore` then defaults to Dispatcharr, so
+`restore --force` on its own does the right thing.
+
+Set only Emby and nothing differs from before Dispatcharr existed.
+
+Set neither and it says so and stops.
+
+Either server being unreachable leaves the other working; the page says which
+one is down in the footer rather than failing to load.
 
 ## Web interface
 
@@ -131,11 +152,14 @@ a regular expression.
 ./emby_logo_vault.py include "Sports"
 ```
 
-`restore` defaults to `--target emby`, so existing scripts and timers keep
-pushing only to Emby.
+`restore` defaults to `--target emby` whenever Emby is configured, so existing
+scripts and timers keep pushing only to Emby. With Dispatcharr configured on
+its own it defaults to `--target dispatcharr`. Naming a target you have not
+configured is refused rather than silently doing nothing.
 
-`backup` saves from both servers when Dispatcharr is configured. `status`
-prints a column per slot.
+`backup` saves from both servers when both are configured. `status` prints a
+column per slot. `fill` needs two slots to copy between, so it is unavailable
+with Dispatcharr alone.
 
 `serve` is the default when no subcommand is given. It takes `--host`, `--port`
 and `--open`.

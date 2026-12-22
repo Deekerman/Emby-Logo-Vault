@@ -51,15 +51,29 @@ jobs:
             python emby_logo_vault.py "$c" --help > /dev/null
           done
 
-      - name: Missing credentials fail cleanly
+      - name: No server configured fails cleanly
         run: |
           set +e
-          out=$(env -u EMBY_URL -u EMBY_API_KEY python emby_logo_vault.py status 2>&1)
+          out=$(env -u EMBY_URL -u EMBY_API_KEY -u DISPATCHARR_URL \
+                  python emby_logo_vault.py status 2>&1)
           code=$?
           set -e
           echo "$out"
           test $code -ne 0
-          echo "$out" | grep -q "EMBY_URL"
+          echo "$out" | grep -q "No server configured"
+
+      - name: Half-configured Emby fails cleanly
+        # A URL with no key is a typo, not a request to run Dispatcharr only.
+        env:
+          EMBY_URL: http://127.0.0.1:9
+        run: |
+          set +e
+          out=$(env -u EMBY_API_KEY python emby_logo_vault.py status 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test $code -ne 0
+          echo "$out" | grep -q "EMBY_API_KEY"
 
   lint:
     name: Lint
@@ -104,6 +118,52 @@ jobs:
           echo "api/state returned $code"
           test "$code" = "502"
           kill $pid
+
+      - name: Serve with Dispatcharr only, no Emby at all
+        # The whole point of the single-server mode: the page must render with
+        # no Emby configured, and carry no Emby controls.
+        env:
+          DISPATCHARR_URL: http://127.0.0.1:9   # discard port, nothing listening
+          DISPATCHARR_API_KEY: ci
+        run: |
+          env -u EMBY_URL -u EMBY_API_KEY \
+            python emby_logo_vault.py --vault "$RUNNER_TEMP/dvault" \
+              serve --host 127.0.0.1 --port 8078 &
+          pid=$!
+          for _ in $(seq 30); do
+            curl -fsS http://127.0.0.1:8078/ -o dpage.html && break
+            sleep 1
+          done
+          grep -q "Channel logo vault" dpage.html
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8078/api/state)
+          echo "api/state returned $code"
+          test "$code" = "200"
+          curl -s http://127.0.0.1:8078/api/state > state.json
+          python - <<'PY'
+          import json
+          s = json.load(open("state.json"))
+          assert s["types"] == ["Dispatcharr"], s["types"]
+          assert s["emby"] is False, s["emby"]
+          assert s["dispatcharr"] is True, s["dispatcharr"]
+          assert s["dispatcharr_error"], "Dispatcharr is down, so this should say so"
+          print("Dispatcharr-only state looks right")
+          PY
+          kill $pid
+
+      - name: Restore defaults to Dispatcharr when Emby is absent
+        env:
+          DISPATCHARR_URL: http://127.0.0.1:9
+          DISPATCHARR_API_KEY: ci
+        run: |
+          set +e
+          out=$(env -u EMBY_URL -u EMBY_API_KEY \
+                  python emby_logo_vault.py --vault "$RUNNER_TEMP/dvault2" \
+                    restore --target emby 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test $code -ne 0
+          echo "$out" | grep -q "Emby is not configured"
 
       - name: Dispatcharr settings are refused when incomplete
         # A URL with no credentials is a misconfiguration worth catching at
