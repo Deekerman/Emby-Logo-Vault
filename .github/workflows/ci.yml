@@ -288,16 +288,33 @@ jobs:
         # because the image chowns /vault and declares it a VOLUME.
         run: |
           docker volume rm -f ciVault || true
+
+          # The volume inherits the image's ownership, not root's.
+          owner=$(docker run --rm --user 0:0 -v ciVault:/vault \
+                    --entrypoint stat emby-logo-vault:ci -c '%u:%g' /vault)
+          echo "fresh volume is owned by $owner"
+          test "$owner" = "1000:1000"
+
+          # uid 1000 can actually write to it.
+          docker run --rm --user 1000:1000 -v ciVault:/vault \
+            --entrypoint python emby-logo-vault:ci \
+            -c "open('/vault/probe','w').write('written by uid 1000')"
+          docker run --rm --user 0:0 -v ciVault:/vault \
+            --entrypoint cat emby-logo-vault:ci /vault/probe
+          echo
+
+          # And the startup check is happy, rather than reporting it unwritable.
+          set +e
           out=$(docker run --rm --user 1000:1000 -v ciVault:/vault \
                   -e EMBY_URL=http://127.0.0.1:9 -e EMBY_API_KEY=ci \
-                  emby-logo-vault:ci backup 2>&1)
+                  emby-logo-vault:ci status 2>&1)
+          code=$?
+          set -e
           echo "$out"
+          test $code -eq 0
           echo "$out" | grep -qv "not writable"
           echo "$out" | grep -qv "Traceback"
-          docker run --rm --user 0:0 -v ciVault:/vault \
-            --entrypoint ls emby-logo-vault:ci -lan /vault
-          docker run --rm --user 0:0 -v ciVault:/vault \
-            --entrypoint stat emby-logo-vault:ci -c '%u:%g' /vault | grep -q '^1000:1000$'
+
           docker volume rm -f ciVault
 
       - name: The paste-and-go compose is valid
