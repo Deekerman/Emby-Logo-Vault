@@ -1,0 +1,61 @@
+# Paste-and-go compose for Dockge, Portainer, or anywhere else you manage a
+# stack by pasting YAML rather than cloning the repository.
+#
+# This pulls a published image instead of building one, so it needs no files
+# beside it. The repository's own docker-compose.yml builds from source; use
+# that one if you have a checkout.
+#
+# Edit the environment block below: fill in Emby, Dispatcharr, or both. Either
+# server alone is a complete setup. Delete the lines for the one you do not
+# have, or leave them empty.
+#
+# Use addresses THIS CONTAINER can reach. "localhost" means the container
+# itself, so use a LAN IP such as 192.168.1.10, or the service name if Emby or
+# Dispatcharr is in the same stack.
+
+services:
+  logovault:
+    image: ghcr.io/deekerman/emby-logo-vault:latest
+    container_name: logovault
+    restart: unless-stopped
+
+    # Must match whoever owns the vault volume. 1000:1000 suits most hosts.
+    user: "1000:1000"
+
+    environment:
+      # --- Emby. Delete both lines to run against Dispatcharr alone. ---
+      EMBY_URL: "http://192.168.1.10:8096"
+      EMBY_API_KEY: "replace_me"
+
+      # --- Dispatcharr. Delete to run against Emby alone. ---
+      # DISPATCHARR_URL: "http://192.168.1.10:9191"
+      # DISPATCHARR_API_KEY: "replace_me"
+      # Or a login instead of a key:
+      # DISPATCHARR_USER: "admin"
+      # DISPATCHARR_PASS: "replace_me"
+
+      TZ: "UTC"
+
+    ports:
+      # The interface has NO AUTHENTICATION. This publishes it to the whole
+      # LAN, which is what makes it reachable from your desktop but also means
+      # anyone on your network can push logos to your servers. Read
+      # SECURITY.md. Use "127.0.0.1:8077:8077" to keep it on the host only.
+      - "8077:8077"
+
+    volumes:
+      # A named volume, so there is no directory to create first and no
+      # ownership to get wrong. Back it up with:
+      #   docker run --rm -v logovault_vault:/v -v "$PWD:/out" alpine \
+      #     tar czf /out/vault-backup.tar.gz -C /v .
+      - vault:/vault
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8077/', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  vault:

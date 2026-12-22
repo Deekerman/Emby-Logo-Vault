@@ -38,10 +38,49 @@ own and that one column is the whole grid.
 
 ## Install
 
-Two ways. Docker Compose if the rest of your stack is containers, or just the
-script if it is not.
+Three ways: paste a compose file into Dockge or Portainer, clone and build
+with Compose, or just run the script.
 
-### Docker Compose
+### Docker, pasted into Dockge or Portainer
+
+No checkout needed. This pulls a published image, so it is the whole stack:
+
+```yaml
+services:
+  logovault:
+    image: ghcr.io/deekerman/emby-logo-vault:latest
+    container_name: logovault
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      EMBY_URL: "http://192.168.1.10:8096"
+      EMBY_API_KEY: "replace_me"
+      # DISPATCHARR_URL: "http://192.168.1.10:9191"
+      # DISPATCHARR_API_KEY: "replace_me"
+      TZ: "UTC"
+    ports:
+      - "8077:8077"
+    volumes:
+      - vault:/vault
+volumes:
+  vault:
+```
+
+Fill in Emby, Dispatcharr, or both, and delete the lines for whichever you do
+not have. Use addresses the *container* can reach: `localhost` means the
+container itself, so use a LAN IP. The vault is a named volume, so there is no
+directory to create and no ownership to get right.
+
+The longer version, with the healthcheck and comments, is
+[`contrib/docker-compose.ghcr.yml`](contrib/docker-compose.ghcr.yml).
+
+**That port is open to your LAN and the interface has no authentication.**
+Use `"127.0.0.1:8077:8077"` instead if you only browse from the Docker host.
+See [SECURITY.md](SECURITY.md).
+
+### Docker Compose from a checkout
+
+Builds the image locally instead of pulling it:
 
 ```bash
 git clone https://github.com/Deekerman/Emby-Logo-Vault.git
@@ -232,8 +271,12 @@ a bad source has already clobbered things does not destroy your good copy.
 ## Docker notes
 
 The image is `python:3.13-alpine` plus the one script, about 70 MB. It runs as
-uid 1000, not root. The compose file builds it locally; there is no published
-image to pull.
+uid 1000, not root.
+
+It is published to `ghcr.io/deekerman/emby-logo-vault:latest` for `amd64` and
+`arm64`, rebuilt on every push to `main`. The repository's own
+`docker-compose.yml` builds from source instead, so a checkout always runs the
+code in front of you rather than whatever was published last.
 
 **Reaching your servers.** `EMBY_URL` and `DISPATCHARR_URL` must be addresses
 the *container* can reach. `localhost` means the container itself, so it will

@@ -281,3 +281,27 @@ jobs:
           grep -q "Channel logo vault" page.html
           docker compose logs
           docker compose down -v
+
+      - name: A fresh named volume needs no chown
+        # contrib/docker-compose.ghcr.yml uses a named volume precisely so a
+        # paste-and-go stack has no directory to create first. That only holds
+        # because the image chowns /vault and declares it a VOLUME.
+        run: |
+          docker volume rm -f ciVault || true
+          out=$(docker run --rm --user 1000:1000 -v ciVault:/vault \
+                  -e EMBY_URL=http://127.0.0.1:9 -e EMBY_API_KEY=ci \
+                  emby-logo-vault:ci backup 2>&1)
+          echo "$out"
+          echo "$out" | grep -qv "not writable"
+          echo "$out" | grep -qv "Traceback"
+          docker run --rm --user 0:0 -v ciVault:/vault \
+            --entrypoint ls emby-logo-vault:ci -lan /vault
+          docker run --rm --user 0:0 -v ciVault:/vault \
+            --entrypoint stat emby-logo-vault:ci -c '%u:%g' /vault | grep -q '^1000:1000$'
+          docker volume rm -f ciVault
+
+      - name: The paste-and-go compose is valid
+        run: |
+          docker compose -f contrib/docker-compose.ghcr.yml config --quiet
+          docker compose -f contrib/docker-compose.ghcr.yml config \
+            | grep -q 'ghcr.io/deekerman/emby-logo-vault'
