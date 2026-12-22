@@ -288,10 +288,29 @@ def fetch_dis_logos():
                                             {"no_pagination": "true"})}
 
 
+def fetch_dis_groups():
+    """Channel group id to name.
+
+    Optional: an older Dispatcharr without this endpoint should cost you the
+    group filter, not the whole Dispatcharr column.
+    """
+    try:
+        return {g["id"]: g.get("name") or "" for g in
+                dis_json("/api/channels/groups/")}
+    except (RuntimeError, KeyError, TypeError):
+        return {}
+
+
 def dis_logo_id(ch):
     """The logo the M3U will actually emit: the override's, else the channel's."""
     eff = ch.get("effective_logo_id")
     return eff if eff is not None else ch.get("logo_id")
+
+
+def dis_group_id(ch):
+    """The group the M3U will emit, overrides winning, as with the logo."""
+    eff = ch.get("effective_channel_group_id")
+    return eff if eff is not None else ch.get("channel_group_id")
 
 
 def fetch_dis_image(logo_id):
@@ -437,11 +456,35 @@ def matches_pattern(name, pattern):
     return pattern.lower() in (name or "").lower()
 
 
-def is_excluded(ch, rules):
-    if set(channel_groups(ch)) & set(rules.get("groups") or []):
+def excluded_by(name, groups, rules):
+    """The one exclusion test, over a name and whatever groups a channel is in.
+
+    Groups reach here from two places that usually agree, because both derive
+    from the same M3U: Emby's tags and Dispatcharr's channel group. Matching
+    by name means one rule covers a channel on both servers.
+    """
+    if set(groups) & set(rules.get("groups") or []):
         return True
-    name = ch.get("Name") or ""
-    return any(matches_pattern(name, p) for p in rules.get("patterns") or [])
+    return any(matches_pattern(name or "", p) for p in rules.get("patterns") or [])
+
+
+def is_excluded(ch, rules):
+    """For an Emby channel object."""
+    return excluded_by(ch.get("Name"), channel_groups(ch), rules)
+
+
+def dis_groups(ch):
+    g = (ch or {}).get("_group")
+    return [g] if g else []
+
+
+def all_groups(emby_ch, dis_ch):
+    """Every group a channel belongs to, across both servers, deduplicated."""
+    out = list(channel_groups(emby_ch)) if emby_ch else []
+    for g in dis_groups(dis_ch):
+        if g not in out:
+            out.append(g)
+    return out
 
 
 def manifest_path():
@@ -572,10 +615,7 @@ def build_state(deep=False):
     dis_by_key, dis_error = {}, None
     if dis_enabled():
         try:
-            logos = fetch_dis_logos()
-            for ch in fetch_dis_channels():
-                ch["_logo"] = logos.get(dis_logo_id(ch)) or {}
-                dis_by_key[norm(ch.get("effective_name") or ch.get("name"))] = ch
+            dis_by_key = load_dis_channels()
         except RuntimeError as e:
             dis_error = str(e)
 
@@ -601,7 +641,7 @@ def build_state(deep=False):
                 live_bytes=lambda t=t, c=ch: fetch_image(c["Id"], t)[0])
         slots[DISPATCHARR] = dis_slot(dch, vimages.get(DISPATCHARR))
 
-        groups = channel_groups(ch)
+        groups = all_groups(ch, dch)
         for g in (groups or ["Ungrouped"]):
             group_counts[g] = group_counts.get(g, 0) + 1
 
@@ -613,7 +653,7 @@ def build_state(deep=False):
             "in_emby": True,
             "dis_id": (dch or {}).get("id"),
             "groups": groups,
-            "excluded": is_excluded(ch, rules),
+            "excluded": excluded_by(ch.get("Name"), groups, rules),
             "slots": slots,
         })
 
@@ -623,10 +663,13 @@ def build_state(deep=False):
         if key in seen:
             continue
         seen.add(key)
-        name = dch.get("effective_name") or dch.get("name") or key
+        name = dis_name(dch) or key
         vimages = (vault_channels.get(key, {})).get("images", {})
         slots = {t: slot_record(vimages.get(t), None) for t in IMAGE_TYPES}
         slots[DISPATCHARR] = dis_slot(dch, vimages.get(DISPATCHARR))
+        groups = all_groups(None, dch)
+        for g in (groups or ["Ungrouped"]):
+            group_counts[g] = group_counts.get(g, 0) + 1
         rows.append({
             "key": key,
             "name": name,
@@ -634,8 +677,8 @@ def build_state(deep=False):
             "id": None,
             "in_emby": False,
             "dis_id": dch.get("id"),
-            "groups": [],
-            "excluded": is_excluded({"Name": name}, rules),
+            "groups": groups,
+            "excluded": excluded_by(name, groups, rules),
             "slots": slots,
         })
 
@@ -712,14 +755,17 @@ def chan_sort(num):
 
 
 def load_dis_channels():
-    """Dispatcharr channels keyed the same way as Emby's, logo row attached."""
+    """Dispatcharr channels keyed the same way as Emby's, with the logo row
+    and the group name resolved and attached."""
     if not dis_enabled():
         return {}
     logos = fetch_dis_logos()
+    groups = fetch_dis_groups()
     out = {}
     for c in fetch_dis_channels():
         c["_logo"] = logos.get(dis_logo_id(c)) or {}
-        out[norm(c.get("effective_name") or c.get("name"))] = c
+        c["_group"] = groups.get(dis_group_id(c)) or ""
+        out[norm(dis_name(c))] = c
     return out
 
 
@@ -784,14 +830,17 @@ def do_backup(targets=None, deep=True):
         rules = read_rules()
         targets = []
         for c in channels:
-            if is_excluded(c, rules):
+            key = norm(c.get("Name"))
+            # An Emby channel's groups include its Dispatcharr group, so one
+            # rule covers it on both servers.
+            if excluded_by(c.get("Name"), all_groups(c, dis_by_key.get(key)), rules):
                 continue
             tags = c.get("ImageTags") or {}
             for t in IMAGE_TYPES:
                 if tags.get(t):
-                    targets.append((norm(c.get("Name")), t))
+                    targets.append((key, t))
         for key, c in dis_by_key.items():
-            if not is_excluded({"Name": dis_name(c)}, rules):
+            if not excluded_by(dis_name(c), all_groups(None, c), rules):
                 targets.append((key, DISPATCHARR))
 
     saved, failed = 0, 0
@@ -1715,8 +1764,7 @@ function openGroups(){
     '<header><h2>Groups to skip</h2><div class="sub">'+
     (gs.length? 'Ticked groups are left out of Back up everything, Fill blanks and the command line. '+
                 'Per cell buttons still work on them.'
-              : (DATA.emby ? 'Emby is not reporting any groups for your channels, so use name patterns below.'
-                           : 'Groups come from Emby, which is not configured, so use name patterns below.'))+
+              : 'Neither server is reporting groups for your channels, so use name patterns below.')+
     '</div></header>'+
     (gs.length?'<div class="grouplist" id="glist">'+gs.map(g=>
       '<label class="grow"><input type="checkbox" data-g="'+esc(g.name)+'"'+(g.excluded?" checked":"")+'>'+
@@ -2058,10 +2106,8 @@ def cmd_fill(args):
 def cmd_groups(args):
     st = build_state()
     if not st["groups"]:
-        if not emby_enabled():
-            print("Groups come from Emby, which is not configured.")
-        else:
-            print("Emby reports no groups. Your M3U may not carry group titles.")
+        print("Neither server is reporting groups. Your M3U may not carry "
+              "group titles.")
         print("Use name patterns in the web interface instead.")
         return
     print("{:<40} {:>7}  {}".format("Group", "Channels", "State"))

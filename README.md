@@ -182,11 +182,21 @@ pressing one of them cannot touch the other server.
 
 Everything writes to the vault only. Nothing reaches Emby until you push.
 
-**Groups** lets you exclude channels from bulk operations. Emby imports M3U
-`tvg-group` values as tags, so Dispatcharr group titles appear automatically. If
-they do not, use the name patterns box instead: one rule per line, matched
-anywhere in the channel name, case insensitive, or prefix a line with `re:` for
-a regular expression.
+**Groups** lets you exclude whole categories from bulk operations: events, PPV,
+adult, 24/7 filler. Tick a group and it is skipped by **Back up everything**,
+**Fill blanks** and the command line, while the per cell buttons still work on
+it, so you can always fix one channel by hand.
+
+Groups are read from both servers. Emby imports M3U `tvg-group` values as tags,
+and Dispatcharr has its own channel groups, which it reports with any override
+applied. Both usually come from the same M3U, so a group with the same name on
+each side is one entry, and one tick covers a channel on both servers. A
+Dispatcharr group is enough on its own: if Emby has no tag for a channel but
+Dispatcharr files it under Events, ticking Events still skips its Emby slots.
+
+If neither server reports groups, use the name patterns box instead: one rule
+per line, matched anywhere in the channel name, case insensitive, or prefix a
+line with `re:` for a regular expression.
 
 ## Command line
 
@@ -205,8 +215,8 @@ a regular expression.
 ./emby_logo_vault.py fill --source Dispatcharr         # seed Emby from Dispatcharr
 ./emby_logo_vault.py fill --overwrite                  # replace filled slots too
 
-./emby_logo_vault.py groups             # list groups and exclusions
-./emby_logo_vault.py exclude "PPV" "VOD"
+./emby_logo_vault.py groups             # list groups from both servers
+./emby_logo_vault.py exclude "Events" "PPV"
 ./emby_logo_vault.py include "Sports"
 ```
 

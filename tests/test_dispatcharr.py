@@ -26,14 +26,21 @@ def logo(lid, url, name="Logo"):
             "cache_url": "/api/channels/logos/{}/cache".format(lid)}
 
 
-def channel(cid, name, logo_id=None, auto=True, number=1, effective=None):
+def channel(cid, name, logo_id=None, auto=True, number=1, effective=None,
+            group_id=None, effective_group_id=None):
     """A Dispatcharr channel as its API serializes one."""
     return {
         "id": cid, "name": name, "channel_number": number,
         "logo_id": logo_id, "auto_created": auto,
         "effective_name": effective, "effective_logo_id": None,
         "effective_channel_number": None,
+        "channel_group_id": group_id,
+        "effective_channel_group_id": effective_group_id,
     }
+
+
+def group(gid, name):
+    return {"id": gid, "name": name, "channel_count": 0}
 
 
 class DisCase(VaultCase):
@@ -49,8 +56,12 @@ class DisCase(VaultCase):
         self.calls = []
 
     def serve(self, channels=(), logos=(), images=None, upload=None,
-              patch_status=200):
-        """Stub the transport with a small scripted Dispatcharr."""
+              patch_status=200, groups=None):
+        """Stub the transport with a small scripted Dispatcharr.
+
+        groups=None leaves the groups endpoint returning 404, which is what an
+        older Dispatcharr does and what most of these tests want.
+        """
         images = images or {}
 
         def fake(path, method="GET", params=None, body=None, content_type=None,
@@ -63,6 +74,10 @@ class DisCase(VaultCase):
                 return 200, json.dumps(list(channels)).encode(), {}
             if path == "/api/channels/logos/":
                 return 200, json.dumps(list(logos)).encode(), {}
+            if path == "/api/channels/groups/":
+                if groups is None:
+                    return 404, b"", {}
+                return 200, json.dumps(list(groups)).encode(), {}
             if path == "/api/channels/logos/upload/":
                 if upload is None:
                     return 201, json.dumps({"id": 99}).encode(), {}
