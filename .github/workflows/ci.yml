@@ -103,8 +103,9 @@ jobs:
           python-version: "3.12"
 
       - name: Serve the page and fetch it
-        # No Emby here, so the page has to render on its own and the API call
-        # behind it has to fail as a clean 502 rather than a traceback.
+        # No Emby here. The page has to render on its own, and the state call
+        # behind it has to report Emby as unreachable rather than failing: an
+        # Emby that is down must not take the rest of the page with it.
         env:
           EMBY_URL: http://127.0.0.1:9    # discard port, nothing listening
           EMBY_API_KEY: ci
@@ -119,7 +120,18 @@ jobs:
           grep -q "Channel logo vault" page.html
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8077/api/state)
           echo "api/state returned $code"
-          test "$code" = "502"
+          test "$code" = "200"
+          curl -s http://127.0.0.1:8077/api/state > estate.json
+          python - <<'PY'
+          import json
+          s = json.load(open("estate.json"))
+          assert s["emby"] is True, s["emby"]
+          assert s["emby_error"], "Emby is down, so this should say so"
+          assert s["dispatcharr"] is False, s["dispatcharr"]
+          assert s["types"] == ["Primary", "LogoLight", "LogoLightColor"], s["types"]
+          assert s["channels"] == [], "no channels without a reachable Emby"
+          print("Emby-only state with Emby down looks right")
+          PY
           kill $pid
 
       - name: Serve with Dispatcharr only, no Emby at all
