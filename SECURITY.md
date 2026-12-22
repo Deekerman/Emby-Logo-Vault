@@ -15,6 +15,12 @@ That design is deliberate for a LAN tool, but it means:
 - Treat the vault directory as sensitive only insofar as your artwork is; it
   holds no credentials.
 
+Under Docker, `docker-compose.yml` publishes the port to `127.0.0.1` only, for
+the same reason. Changing that mapping to `"8077:8077"` exposes an
+unauthenticated interface to your whole LAN, so make that choice deliberately.
+`.env` holds API keys in plain text: keep it at mode 600 and out of git, which
+`.gitignore` already enforces.
+
 ## Reporting a vulnerability
 
 Open a [security advisory](https://github.com/Deekerman/Emby-Logo-Vault/security/advisories/new)

@@ -1,0 +1,80 @@
+# Copy .env.example to .env, fill it in, then: docker compose up -d
+#
+# Configure Emby, Dispatcharr, or both. Either server alone is a complete
+# setup. Point the URLs at addresses the CONTAINER can reach: a LAN IP works,
+# but "localhost" would mean the container itself. If Emby or Dispatcharr runs
+# in Docker on this host, see the network notes in the README.
+
+services:
+  logovault:
+    build: .
+    image: emby-logo-vault:local
+    container_name: logovault
+    restart: unless-stopped
+
+    # Runs as 1000:1000 inside the image. Override if the vault directory on
+    # the host belongs to a different user: id -u and id -g will tell you.
+    user: "${PUID:-1000}:${PGID:-1000}"
+
+    environment:
+      # Emby. Leave both unset to run against Dispatcharr alone.
+      EMBY_URL: "${EMBY_URL:-}"
+      EMBY_API_KEY: "${EMBY_API_KEY:-}"
+      # Dispatcharr. Leave unset to run against Emby alone. Either the API key,
+      # or the username and password.
+      DISPATCHARR_URL: "${DISPATCHARR_URL:-}"
+      DISPATCHARR_API_KEY: "${DISPATCHARR_API_KEY:-}"
+      DISPATCHARR_USER: "${DISPATCHARR_USER:-}"
+      DISPATCHARR_PASS: "${DISPATCHARR_PASS:-}"
+      TZ: "${TZ:-UTC}"
+
+    ports:
+      # The interface has no authentication, so it binds to this host only.
+      # Change to "8077:8077" to reach it from elsewhere on your LAN, and read
+      # SECURITY.md first.
+      - "127.0.0.1:${LOGOVAULT_PORT:-8077}:8077"
+
+    volumes:
+      # Your artwork and manifest. The one thing here worth backing up.
+      - ./vault:/vault
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8077/', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Optional periodic backup, the Docker equivalent of the systemd timer in
+  # contrib/. Off unless you ask for it:
+  #     docker compose --profile backup up -d
+  backup:
+    profiles: ["backup"]
+    build: .
+    image: emby-logo-vault:local
+    container_name: logovault-backup
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      EMBY_URL: "${EMBY_URL:-}"
+      EMBY_API_KEY: "${EMBY_API_KEY:-}"
+      DISPATCHARR_URL: "${DISPATCHARR_URL:-}"
+      DISPATCHARR_API_KEY: "${DISPATCHARR_API_KEY:-}"
+      DISPATCHARR_USER: "${DISPATCHARR_USER:-}"
+      DISPATCHARR_PASS: "${DISPATCHARR_PASS:-}"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - ./vault:/vault
+    # This one serves no HTTP, so the image's healthcheck would mark it
+    # unhealthy forever.
+    healthcheck:
+      disable: true
+    # Saves every logo, then sleeps. Backup only ever writes to the vault, so
+    # this can never push anything to a server.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          python /app/emby_logo_vault.py backup || echo "backup failed, will retry"
+          sleep "${BACKUP_INTERVAL:-86400}"
+        done

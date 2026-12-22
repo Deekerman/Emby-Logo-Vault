@@ -127,6 +127,32 @@ class TestConfigure(VaultCase):
                                    dispatcharr_url="http://d.invalid:9191"))
         self.assertIn("DISPATCHARR_API_KEY", str(cm.exception))
 
+    def test_an_unwritable_vault_is_reported_clearly(self):
+        """The usual Docker snag: a bind mount owned by another user."""
+        locked = os.path.join(self.dir, "locked")
+        os.makedirs(locked)
+        os.chmod(locked, 0o555)
+        if os.access(locked, os.W_OK):
+            os.chmod(locked, 0o755)
+            self.skipTest("running as root, which ignores the mode")
+        self.addCleanup(lambda: os.path.isdir(locked) and os.chmod(locked, 0o755))
+
+        with self.assertRaises(SystemExit) as cm:
+            elv.configure(cli_args(vault=locked, url="http://e.invalid:8096",
+                                   key="k"))
+        self.assertIn("not writable", str(cm.exception))
+        self.assertIn("PUID", str(cm.exception))
+
+    def test_a_vault_path_that_cannot_be_created_is_reported_clearly(self):
+        blocker = os.path.join(self.dir, "a-file")
+        with open(blocker, "w") as fh:
+            fh.write("not a directory")
+
+        with self.assertRaises(SystemExit) as cm:
+            elv.configure(cli_args(vault=os.path.join(blocker, "vault"),
+                                   url="http://e.invalid:8096", key="k"))
+        self.assertIn("Cannot create the vault", str(cm.exception))
+
     def test_the_environment_is_read_when_no_flags_are_given(self):
         os.environ["DISPATCHARR_URL"] = "http://d.invalid:9191"
         os.environ["DISPATCHARR_API_KEY"] = "k"

@@ -38,6 +38,25 @@ own and that one column is the whole grid.
 
 ## Install
 
+Two ways. Docker Compose if the rest of your stack is containers, or just the
+script if it is not.
+
+### Docker Compose
+
+```bash
+git clone https://github.com/Deekerman/Emby-Logo-Vault.git
+cd Emby-Logo-Vault
+cp .env.example .env
+editor .env                 # fill in whichever servers you have
+mkdir -p vault && sudo chown "$(id -u):$(id -g)" vault
+docker compose up -d
+```
+
+Open `http://localhost:8077`. See [Docker notes](#docker-notes) for the
+details that bite: container networking, file ownership and the open port.
+
+### Just the script
+
 ```bash
 git clone https://github.com/Deekerman/Emby-Logo-Vault.git
 cd Emby-Logo-Vault
@@ -210,9 +229,61 @@ vault/
 Backups snapshot the old manifest before overwriting, so running a backup after
 a bad source has already clobbered things does not destroy your good copy.
 
+## Docker notes
+
+The image is `python:3.13-alpine` plus the one script, about 70 MB. It runs as
+uid 1000, not root. The compose file builds it locally; there is no published
+image to pull.
+
+**Reaching your servers.** `EMBY_URL` and `DISPATCHARR_URL` must be addresses
+the *container* can reach. `localhost` means the container itself, so it will
+not work:
+
+| Where Emby or Dispatcharr runs | What to use |
+|---|---|
+| Another machine on the LAN | its IP, e.g. `http://192.168.1.10:8096` |
+| Docker on this host, different compose project | the host's LAN IP, or `http://172.17.0.1:8096` |
+| The same compose project | the service name, e.g. `http://emby:8096` |
+
+**File ownership.** The vault is bind mounted to `./vault` so your artwork
+lives on the host where you can back it up. If Docker creates that directory
+it will belong to root and the container cannot write to it, so create it
+yourself first. The container tells you plainly if it cannot write, rather
+than failing on the first save:
+
+```bash
+mkdir -p vault && sudo chown "$(id -u):$(id -g)" vault
+```
+
+If your user is not 1000, set `PUID` and `PGID` in `.env` to match (`id -u`,
+`id -g`).
+
+**The port.** `docker-compose.yml` publishes to `127.0.0.1:8077` only, because
+the interface has no authentication. To reach it from elsewhere on your LAN,
+change the mapping to `"8077:8077"` and read [SECURITY.md](SECURITY.md) first.
+
+**Command line inside the container:**
+
+```bash
+docker compose exec logovault python /app/emby_logo_vault.py status
+docker compose exec logovault python /app/emby_logo_vault.py backup
+docker compose exec logovault python /app/emby_logo_vault.py restore --preview
+```
+
+**Scheduled backups** are an opt-in second service, the equivalent of the
+systemd timer below. Daily by default; set `BACKUP_INTERVAL` in seconds.
+
+```bash
+docker compose --profile backup up -d
+```
+
+Read the caution about scheduled backups at the end of the next section before
+you enable it.
+
 ## Running as a service
 
-A unit file and an environment file template are in [`contrib/`](contrib).
+Without Docker. A unit file and an environment file template are in
+[`contrib/`](contrib).
 
 ```bash
 sudo useradd --system --home /opt/logovault --shell /usr/sbin/nologin logovault
@@ -254,6 +325,9 @@ Emby server.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m compileall -q emby_logo_vault.py
+
+docker build -t emby-logo-vault:local .     # the image, if you changed it
+docker compose config --quiet               # validate the compose file
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

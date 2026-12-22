@@ -1993,7 +1993,19 @@ def configure(args):
             "No server configured. Set EMBY_URL and EMBY_API_KEY for Emby, or "
             "DISPATCHARR_URL with DISPATCHARR_API_KEY for Dispatcharr, or both.")
 
-    os.makedirs(STATE["vault"], exist_ok=True)
+    # A bind mounted vault owned by another user is the usual Docker snag, and
+    # it would otherwise surface as a traceback on the first write.
+    try:
+        os.makedirs(STATE["vault"], exist_ok=True)
+    except OSError as e:
+        raise SystemExit("Cannot create the vault at {}: {}".format(
+            STATE["vault"], e))
+    if not os.access(STATE["vault"], os.W_OK | os.X_OK):
+        raise SystemExit(
+            "The vault at {} is not writable by this user (uid {}). In Docker, "
+            "either chown that directory on the host or set PUID and PGID to "
+            "match its owner.".format(os.path.abspath(STATE["vault"]),
+                                      getattr(os, "geteuid", lambda: "?")()))
 
 
 def cmd_serve(args):

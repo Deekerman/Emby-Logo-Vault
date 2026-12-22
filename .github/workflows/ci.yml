@@ -209,3 +209,75 @@ jobs:
           echo "$out"
           test $code -ne 0
           echo "$out" | grep -q "not configured"
+
+  docker:
+    name: Container builds and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker build -t emby-logo-vault:ci .
+
+      - name: It runs unprivileged
+        run: |
+          out=$(docker run --rm --entrypoint id emby-logo-vault:ci)
+          echo "$out"
+          echo "$out" | grep -q "uid=1000"
+          echo "$out" | grep -qv "uid=0"
+
+      - name: No server configured exits with a message, not a traceback
+        run: |
+          set +e
+          out=$(docker run --rm emby-logo-vault:ci status 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test $code -ne 0
+          echo "$out" | grep -q "No server configured"
+          echo "$out" | grep -qv "Traceback"
+
+      - name: A vault it cannot write to says so plainly
+        # The usual bind mount snag. It has to name the fix, not stack trace.
+        run: |
+          mkdir -p "$RUNNER_TEMP/badvault"
+          sudo chown 0:0 "$RUNNER_TEMP/badvault"
+          sudo chmod 755 "$RUNNER_TEMP/badvault"
+          set +e
+          out=$(docker run --rm --user 1000:1000 \
+                  -v "$RUNNER_TEMP/badvault:/vault" \
+                  -e EMBY_URL=http://127.0.0.1:9 -e EMBY_API_KEY=ci \
+                  emby-logo-vault:ci status 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test $code -ne 0
+          echo "$out" | grep -q "not writable"
+          echo "$out" | grep -qv "Traceback"
+
+      - name: compose config is valid
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose --profile backup config --services
+
+      - name: The stack comes up healthy and serves the page
+        run: |
+          mkdir -p vault
+          sudo chown 1000:1000 vault
+          cat > .env <<'EOF'
+          EMBY_URL=http://127.0.0.1:9
+          EMBY_API_KEY=ci
+          EOF
+          docker compose up -d
+          for _ in $(seq 60); do
+            state=$(docker inspect logovault --format '{{.State.Health.Status}}' 2>/dev/null || echo starting)
+            echo "health: $state"
+            [ "$state" = "healthy" ] && break
+            sleep 2
+          done
+          test "$(docker inspect logovault --format '{{.State.Health.Status}}')" = "healthy"
+          curl -fsS http://127.0.0.1:8077/ -o page.html
+          grep -q "Channel logo vault" page.html
+          docker compose logs
+          docker compose down -v

@@ -1,0 +1,4 @@
+# The image holds one file. Everything else is build context sent for nothing,
+# and some of it must never reach an image at all.
+*
+!emby_logo_vault.py
