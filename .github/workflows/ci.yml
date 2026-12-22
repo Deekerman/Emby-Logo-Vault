@@ -21,11 +21,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
         include:
-          # The README promises 3.8, which needs an older runner image.
+          # The README promises 3.8. Neither it nor 3.9 is in the tool cache
+          # for the current ubuntu-latest image, so both get an older one.
           - os: ubuntu-22.04
             python-version: "3.8"
+          - os: ubuntu-22.04
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v4
 
